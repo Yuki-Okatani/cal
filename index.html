@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0d1117">
+<title>電卓</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  :root {
+    --bg: #0d1117;
+    --panel: #161b22;
+    --key: #21262d;
+    --key-press: #30363d;
+    --fn: #2d333b;
+    --op: #1f6feb;
+    --op-press: #388bfd;
+    --eq: #2ea043;
+    --eq-press: #3fb950;
+    --text: #e6edf3;
+    --sub: #8b949e;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    margin: 0; height: 100%;
+    background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", sans-serif;
+    user-select: none; -webkit-user-select: none;
+    overscroll-behavior: none;
+  }
+  .app {
+    height: 100%;
+    max-width: 480px; margin: 0 auto;
+    display: flex; flex-direction: column;
+    padding: env(safe-area-inset-top) 16px calc(16px + env(safe-area-inset-bottom));
+  }
+  .display {
+    flex: 1;
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-end;
+    padding: 24px 8px 20px;
+    min-height: 0;
+  }
+  .expr {
+    color: var(--sub); font-size: 22px; min-height: 30px;
+    word-break: break-all; text-align: right;
+  }
+  .result {
+    font-size: 64px; font-weight: 300; line-height: 1.1;
+    word-break: break-all; text-align: right;
+    font-variant-numeric: tabular-nums;
+    transition: font-size .1s;
+  }
+  .keys {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 12px;
+  }
+  button {
+    border: none; border-radius: 22px;
+    aspect-ratio: 1 / 1;
+    font-size: 30px; font-family: inherit;
+    color: var(--text); background: var(--key);
+    cursor: pointer;
+    transition: background .08s, transform .08s;
+  }
+  button:active { background: var(--key-press); transform: scale(.95); }
+  button.fn { background: var(--fn); color: #adbac7; font-size: 26px; }
+  button.op { background: var(--op); }
+  button.op:active { background: var(--op-press); }
+  button.op.active { background: var(--text); color: var(--op); }
+  button.eq { background: var(--eq); }
+  button.eq:active { background: var(--eq-press); }
+  button.zero { grid-column: span 2; aspect-ratio: auto; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div class="display">
+    <div class="expr" id="expr"></div>
+    <div class="result" id="result">0</div>
+  </div>
+  <div class="keys">
+    <button class="fn" data-a="clear" id="clearBtn">AC</button>
+    <button class="fn" data-a="sign">±</button>
+    <button class="fn" data-a="percent">%</button>
+    <button class="op" data-op="/">÷</button>
+
+    <button data-n="7">7</button>
+    <button data-n="8">8</button>
+    <button data-n="9">9</button>
+    <button class="op" data-op="*">×</button>
+
+    <button data-n="4">4</button>
+    <button data-n="5">5</button>
+    <button data-n="6">6</button>
+    <button class="op" data-op="-">−</button>
+
+    <button data-n="1">1</button>
+    <button data-n="2">2</button>
+    <button data-n="3">3</button>
+    <button class="op" data-op="+">+</button>
+
+    <button class="zero" data-n="0">0</button>
+    <button data-a="dot">.</button>
+    <button class="eq" data-a="equals">=</button>
+  </div>
+</div>
+
+<script>
+(() => {
+  const SYM = { '+': '+', '-': '−', '*': '×', '/': '÷' };
+  const MAX_DIGITS = 15;
+
+  let current = '0';     // 入力中の数字(文字列)
+  let stored = null;     // 前の値(数値)
+  let op = null;         // 保留中の演算子
+  let fresh = false;     // 次の数字入力で current を置き換えるか
+  let lastOp = null, lastArg = null; // = 連打用
+  let error = false;
+
+  const $result = document.getElementById('result');
+  const $expr = document.getElementById('expr');
+  const $clear = document.getElementById('clearBtn');
+
+  // 浮動小数点の誤差をまるめる(0.1+0.2 → 0.3)
+  const tidy = (n) => parseFloat(n.toPrecision(12));
+
+  const calc = (a, b, o) => {
+    switch (o) {
+      case '+': return tidy(a + b);
+      case '-': return tidy(a - b);
+      case '*': return tidy(a * b);
+      case '/': return b === 0 ? NaN : tidy(a / b);
+    }
+    return b;
+  };
+
+  const fmt = (s) => {
+    if (s === 'エラー') return s;
+    const n = Number(s);
+    if (!isFinite(n)) return 'エラー';
+    if (Math.abs(n) >= 1e15 || (n !== 0 && Math.abs(n) < 1e-9)) {
+      return n.toExponential(6).replace(/\.?0+e/, 'e');
+    }
+    const neg = s.startsWith('-');
+    const body = neg ? s.slice(1) : s;
+    const [i, d] = body.split('.');
+    const withComma = i.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    return (neg ? '-' : '') + withComma + (d !== undefined ? '.' + d : '');
+  };
+
+  const numToStr = (n) => {
+    if (!isFinite(n)) return 'エラー';
+    return String(n);
+  };
+
+  const render = () => {
+    const text = error ? 'エラー' : fmt(current);
+    $result.textContent = text;
+    const len = text.length;
+    $result.style.fontSize = len > 14 ? '36px' : len > 11 ? '44px' : len > 8 ? '54px' : '64px';
+    $expr.textContent = (stored !== null && op) ? `${fmt(numToStr(stored))} ${SYM[op]}` : '';
+    $clear.textContent = (current !== '0' && !fresh) ? 'C' : 'AC';
+    document.querySelectorAll('button.op').forEach(b => {
+      b.classList.toggle('active', fresh && b.dataset.op === op);
+    });
+  };
+
+  const reset = () => {
+    current = '0'; stored = null; op = null; fresh = false;
+    lastOp = null; lastArg = null; error = false;
+  };
+
+  const inputDigit = (d) => {
+    if (error) reset();
+    if (fresh) { current = '0'; fresh = false; }
+    const digits = current.replace(/[-.]/g, '').length;
+    if (digits >= MAX_DIGITS) return;
+    current = (current === '0') ? d : (current === '-0' ? '-' + d : current + d);
+  };
+
+  const inputDot = () => {
+    if (error) reset();
+    if (fresh) { current = '0'; fresh = false; }
+    if (!current.includes('.')) current += '.';
+  };
+
+  const setOp = (o) => {
+    if (error) return;
+    const val = Number(current);
+    if (stored !== null && op && !fresh) {
+      const r = calc(stored, val, op);
+      if (isNaN(r) || !isFinite(r)) { error = true; return; }
+      stored = r;
+      current = numToStr(r);
+    } else if (stored === null || !op || !fresh) {
+      stored = val;
+    }
+    op = o;
+    fresh = true;
+    lastOp = null;
+  };
+
+  const equals = () => {
+    if (error) { reset(); return; }
+    let a, b, o;
+    if (op) {
+      a = stored; b = Number(current); o = op;
+      if (fresh) b = stored; // 「5 + =」→ 5+5
+      lastOp = o; lastArg = b;
+    } else if (lastOp) {
+      a = Number(current); b = lastArg; o = lastOp; // = 連打
+    } else {
+      return;
+    }
+    const r = calc(a, b, o);
+    if (isNaN(r) || !isFinite(r)) { error = true; stored = null; op = null; return; }
+    current = numToStr(r);
+    stored = null; op = null; fresh = true;
+  };
+
+  const clear = () => {
+    if (current !== '0' && !fresh) { current = '0'; }
+    else reset();
+  };
+
+  const sign = () => {
+    if (error) return;
+    if (fresh) { fresh = false; }
+    current = current.startsWith('-') ? current.slice(1) : '-' + current;
+  };
+
+  const percent = () => {
+    if (error) return;
+    let v = Number(current);
+    // 「200 + 10 %」→ 200の10% = 20(+−のとき)
+    if (stored !== null && (op === '+' || op === '-')) v = tidy(stored * v / 100);
+    else v = tidy(v / 100);
+    current = numToStr(v);
+    fresh = false;
+  };
+
+  const vibrate = () => { try { navigator.vibrate && navigator.vibrate(8); } catch (_) {} };
+
+  document.querySelector('.keys').addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    vibrate();
+    if (b.dataset.n) inputDigit(b.dataset.n);
+    else if (b.dataset.op) setOp(b.dataset.op);
+    else switch (b.dataset.a) {
+      case 'dot': inputDot(); break;
+      case 'equals': equals(); break;
+      case 'clear': clear(); break;
+      case 'sign': sign(); break;
+      case 'percent': percent(); break;
+    }
+    render();
+  });
+
+  // キーボード操作(PC用)
+  document.addEventListener('keydown', (e) => {
+    const k = e.key;
+    if (/^\d$/.test(k)) inputDigit(k);
+    else if (k === '.') inputDot();
+    else if ('+-*/'.includes(k)) setOp(k);
+    else if (k === 'Enter' || k === '=') equals();
+    else if (k === 'Escape') reset();
+    else if (k === 'Backspace') {
+      if (!fresh && !error) {
+        current = current.length > 1 && current !== '-0' ? current.slice(0, -1) : '0';
+        if (current === '-') current = '0';
+      }
+    }
+    else if (k === '%') percent();
+    else return;
+    e.preventDefault();
+    render();
+  });
+
+  render();
+
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    });
+  }
+})();
+</script>
+</body>
+</html>
